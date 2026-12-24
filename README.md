@@ -16,7 +16,7 @@
 # ShowNetLog (NetLimiter Log Viewer)
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-blue)
-![.NET](https://img.shields.io/badge/.NET-10.0-purple)
+![.NET](https://img.shields.io/badge/.NET-11.0-purple)
 ![License](https://img.shields.io/badge/license-Copyright-red)
 
 A WPF application that provides a sortable and filterable interface for viewing network traffic logs captured by **NetLimiter 5**. It parses the local SQLite database to provide a rich overview of application network activity.
@@ -42,6 +42,7 @@ A WPF application that provides a sortable and filterable interface for viewing 
 - **"Remote All" Toggle** — quickly hide or show entries with "Unknown" remote IPs.
 - **Font Zoom Control** — adjust the table scale from 50% to 300% for better readability.
 - **Time Range Summary** — see exactly what period the loaded data covers.
+- **NetLimiter Button** — opens NetLimiter (or the Windows service manager if it is not found); red when the log is over 15 minutes old.
 - **Dynamic Columns** — toggle the visibility of Local IP and Local Domain columns via Settings.
 - **Settings Dialog** — view app metadata (version, build date) and manage preferences.
 
@@ -51,7 +52,7 @@ A WPF application that provides a sortable and filterable interface for viewing 
 
 - **NetLimiter 5** — must be installed with data at the default path:  
   `C:\ProgramData\Locktime\NetLimiter\5\Stats\nlstats.db`
-- **.NET 10.0 Desktop Runtime**
+- **.NET 11.0 Desktop Runtime**
 
 ---
 
@@ -65,6 +66,9 @@ cd show-netlog
 dotnet build
 dotnet run
 ```
+
+- `build.bat [dir]` — build and install `show-netlog.exe` into `dir` (default `%BINDIR%`); needs the .NET 11 Desktop Runtime.
+- `publish.bat` — build a portable executable that needs no runtime.
 
 ### Controls
 
@@ -83,7 +87,11 @@ dotnet run
 ```
 show-netlog/
 ├── MainWindow.xaml       # Main UI layout
-├── MainWindow.xaml.cs    # Core logic (SQL parsing, Filtering, Zoom)
+├── MainWindow.xaml.cs    # UI logic (Loading, Filtering, Zoom)
+├── NetLimiterApp.cs      # Finds/opens NetLimiter, log age check
+├── NetLogDatabase.cs     # Read-only SQLite access
+├── NetLogEntry.cs        # Log row model
+├── PortFilterItem.cs     # RPort filter item
 ├── SettingsWindow.xaml   # Settings & About dialog
 ├── SettingsWindow.xaml.cs
 ├── App.xaml              # Application entry point

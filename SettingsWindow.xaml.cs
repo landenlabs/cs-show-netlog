@@ -1,37 +1,29 @@
 // Copyright (c) 2026 LanDen Labs - Dennis Lang
-using System;
-using System.Reflection;
+using System.IO;
 using System.Windows;
 
-namespace ShowNetLog
+namespace ShowNetLog;
+
+public partial class SettingsWindow : Window
 {
-    public partial class SettingsWindow : Window
+    public event EventHandler<bool>? AllColumnsChanged;
+
+    public SettingsWindow(bool currentShowAll)
     {
-        public bool ShowAllColumns { get; private set; }
-        public event EventHandler<bool>? AllColumnsChanged;
+        InitializeComponent();
+        AllColumnsCheckBox.IsChecked = currentShowAll;
 
-        public SettingsWindow(bool currentShowAll)
-        {
-            InitializeComponent();
-            ShowAllColumns = currentShowAll;
-            AllColumnsCheckBox.IsChecked = ShowAllColumns;
+        VersionText.Text = $"Version: {typeof(SettingsWindow).Assembly.GetName().Version}";
 
-            VersionText.Text = $"Version: {Assembly.GetExecutingAssembly().GetName().Version}";
-            
-            // Getting build date from file info as a proxy for compile date
-            var fileInfo = new System.IO.FileInfo(Assembly.GetExecutingAssembly().Location);
-            BuildDateText.Text = $"Build Date: {fileInfo.LastWriteTime:yyyy-MM-dd HH:mm:ss}";
-        }
-
-        private void AllColumnsCheckBox_Click(object sender, RoutedEventArgs e)
-        {
-            ShowAllColumns = AllColumnsCheckBox.IsChecked ?? false;
-            AllColumnsChanged?.Invoke(this, ShowAllColumns);
-        }
-
-        private void CloseButton_Click(object sender, RoutedEventArgs e)
-        {
-            this.Close();
-        }
+        // The executable's timestamp stands in for the build date. Assembly.Location is not
+        // usable here: it is empty in the single-file build made by publish.bat.
+        BuildDateText.Text = Environment.ProcessPath is { } exePath
+            ? $"Build Date: {File.GetLastWriteTime(exePath):yyyy-MM-dd HH:mm:ss}"
+            : "Build Date: unknown";
     }
+
+    private void AllColumnsCheckBox_Click(object sender, RoutedEventArgs e) =>
+        AllColumnsChanged?.Invoke(this, AllColumnsCheckBox.IsChecked == true);
+
+    private void CloseButton_Click(object sender, RoutedEventArgs e) => Close();
 }

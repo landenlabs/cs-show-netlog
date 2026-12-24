@@ -1,51 +1,29 @@
 // Copyright (c) 2026 LanDen Labs - Dennis Lang
-using System.Collections.Generic;
-using System.Linq;
 using System.Windows;
 
-namespace ShowNetLog
+namespace ShowNetLog;
+
+public sealed record SummaryItem(string Key, int Count, long TotalDuration);
+
+public partial class SummaryWindow : Window
 {
-    public partial class SummaryWindow : Window
+    public SummaryWindow(IReadOnlyCollection<NetLogEntry> data)
     {
-        public class SummaryItem
-        {
-            public string? Key { get; set; }
-            public int Count { get; set; }
-            public long TotalDuration { get; set; }
-        }
-
-        public SummaryWindow(IEnumerable<NetLogEntry> data)
-        {
-            InitializeComponent();
-            UpdateData(data);
-        }
-
-        public void UpdateData(IEnumerable<NetLogEntry> data)
-        {
-            var domainSummary = data
-                .GroupBy(l => l.RemoteDomain ?? "Unknown")
-                .Select(g => new SummaryItem 
-                { 
-                    Key = g.Key, 
-                    Count = g.Count(), 
-                    TotalDuration = g.Sum(l => l.Duration) 
-                })
-                .OrderByDescending(i => i.Count)
-                .ToList();
-
-            var portSummary = data
-                .GroupBy(l => l.RemotePort.ToString())
-                .Select(g => new SummaryItem 
-                { 
-                    Key = g.Key, 
-                    Count = g.Count(), 
-                    TotalDuration = g.Sum(l => l.Duration) 
-                })
-                .OrderByDescending(i => i.Count)
-                .ToList();
-
-            DomainsDataGrid.ItemsSource = domainSummary;
-            PortsDataGrid.ItemsSource = portSummary;
-        }
+        InitializeComponent();
+        UpdateData(data);
     }
+
+    public void UpdateData(IReadOnlyCollection<NetLogEntry> data)
+    {
+        DomainsDataGrid.ItemsSource = Summarize(data, l => l.RemoteDomain);
+        PortsDataGrid.ItemsSource = Summarize(data, l => l.RemotePort.ToString());
+    }
+
+    private static List<SummaryItem> Summarize(IEnumerable<NetLogEntry> data, Func<NetLogEntry, string> keySelector) =>
+    [
+        .. data
+            .GroupBy(keySelector)
+            .Select(g => new SummaryItem(g.Key, g.Count(), g.Sum(l => l.Duration)))
+            .OrderByDescending(i => i.Count)
+    ];
 }

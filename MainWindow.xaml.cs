@@ -1,353 +1,271 @@
 // Copyright (c) 2026 LanDen Labs - Dennis Lang
-using System;
-using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Globalization;
 using System.IO;
-using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
-using Microsoft.Data.Sqlite;
+using System.Windows.Media;
+using System.Windows.Threading;
 
-namespace ShowNetLog
+namespace ShowNetLog;
+
+public partial class MainWindow : Window
 {
-    public class NetLogEntry
+    private const double ZoomStep = 0.1;
+    private const double MinZoom = 0.5;
+    private const double MaxZoom = 3.0;
+    private const double BaseFontSize = 12;
+
+    private readonly string _dbPath = @"C:\ProgramData\Locktime\NetLimiter\5\Stats\nlstats.db";
+    private readonly List<NetLogEntry> _logs = [];
+    private readonly ObservableCollection<PortFilterItem> _portFilters = [];
+    private readonly ListCollectionView _logsView;
+    private readonly CancellationTokenSource _closing = new();
+    private readonly DispatcherTimer _statusTimer = new() { Interval = TimeSpan.FromSeconds(30) };
+
+    // Filter state captured once per refresh so FilterLogs does not query controls for every row.
+    private string _filterText = "";
+    private bool _showUnknownRemotes;
+    private HashSet<int> _hiddenPorts = [];
+
+    private bool _isLoading;
+    private double _currentZoom = 1.0;
+    private SummaryWindow? _summaryWindow;
+
+    public MainWindow()
     {
-        public string? StartTime { get; set; }
-        public long Duration { get; set; }
-        public string? AppPath { get; set; }
-        public string? Protocol { get; set; }
-        public string? LocalIp { get; set; }
-        public int LocalPort { get; set; }
-        public string? RemoteIp { get; set; }
-        public int RemotePort { get; set; }
-        public string? LocalDomain { get; set; }
-        public string? RemoteDomain { get; set; }
-        public long DataIn { get; set; }
-        public long DataOut { get; set; }
+        InitializeComponent();
+
+        _logsView = new ListCollectionView(_logs) { Filter = FilterLogs };
+        LogDataGrid.ItemsSource = _logsView;
+        PortFilterComboBox.ItemsSource = _portFilters;
+
+        _statusTimer.Tick += (_, _) => UpdateNetLimiterStatus();
+        _statusTimer.Start();
+
+        Loaded += async (_, _) => await LoadDataAsync();
     }
 
-    public class PortFilterItem : INotifyPropertyChanged
+    protected override void OnClosed(EventArgs e)
     {
-        private bool _isSelected = true;
-        public int Port { get; set; }
-        public bool IsSelected
-        {
-            get => _isSelected;
-            set
-            {
-                _isSelected = value;
-                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsSelected)));
-            }
-        }
-
-        public event PropertyChangedEventHandler? PropertyChanged;
+        _statusTimer.Stop();
+        _closing.Cancel();
+        _closing.Dispose();
+        base.OnClosed(e);
     }
 
-    public partial class MainWindow : Window
+    private bool FilterLogs(object obj) =>
+        obj is NetLogEntry entry
+        && (_showUnknownRemotes || entry.RemoteIp != "Unknown")
+        && !_hiddenPorts.Contains(entry.RemotePort)
+        && (string.IsNullOrWhiteSpace(_filterText)
+            || Matches(entry.AppPath)
+            || Matches(entry.LocalIp)
+            || Matches(entry.RemoteIp)
+            || Matches(entry.LocalDomain)
+            || Matches(entry.RemoteDomain));
+
+    private bool Matches(string value) => value.Contains(_filterText, StringComparison.OrdinalIgnoreCase);
+
+    private void RefreshView()
     {
-        private ObservableCollection<NetLogEntry> _logs = new ObservableCollection<NetLogEntry>();
-        private ObservableCollection<PortFilterItem> _portFilters = new ObservableCollection<PortFilterItem>();
-        private ICollectionView? _logsView;
-        private string _dbPath = @"C:\ProgramData\Locktime\NetLimiter\5\Stats\nlstats.db";
-        private double _currentZoom = 1.0;
-        private const double ZoomStep = 0.1;
-        private SummaryWindow? _summaryWindow;
+        _filterText = FilterTextBox.Text;
+        _showUnknownRemotes = RemoteAllCheckBox.IsChecked == true;
+        _hiddenPorts = [.. _portFilters.Where(p => !p.IsSelected).Select(p => p.Port)];
+        _logsView.Refresh();
+    }
 
-        public MainWindow()
+    private async Task LoadDataAsync()
+    {
+        // Runs only on the UI thread, so a plain flag is enough to reject overlapping loads.
+        if (_isLoading) return;
+        _isLoading = true;
+
+        UpdateNetLimiterStatus();
+        RefreshButton.IsEnabled = false;
+        StatusTextBlock.Text = "Loading data...";
+        LoadingProgressBar.Maximum = NetLogDatabase.MaxRows;
+        LoadingProgressBar.Value = 0;
+        LoadingProgressBar.IsIndeterminate = true;
+        LoadingProgressBar.Visibility = Visibility.Visible;
+
+        var cancellationToken = _closing.Token;
+        try
         {
-            InitializeComponent();
-            _logsView = CollectionViewSource.GetDefaultView(_logs);
-            if (_logsView != null)
-            {
-                _logsView.Filter = FilterLogs;
-            }
-            LogDataGrid.ItemsSource = _logsView;
-            PortFilterComboBox.ItemsSource = _portFilters;
-            
-            Loaded += MainWindow_Loaded;
-        }
-
-        private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
-        {
-            await LoadDataAsync();
-        }
-
-        private bool FilterLogs(object obj)
-        {
-            if (obj is NetLogEntry entry)
-            {
-                // Handle "Remote All" filter (Hide Unknown Remote IPs if unchecked)
-                if (RemoteAllCheckBox.IsChecked == false && entry.RemoteIp == "Unknown")
-                {
-                    return false;
-                }
-
-                // Handle Port Filter
-                var portFilter = _portFilters.FirstOrDefault(p => p.Port == entry.RemotePort);
-                if (portFilter != null && !portFilter.IsSelected)
-                {
-                    return false;
-                }
-
-                string filterText = FilterTextBox.Text.ToLower();
-                if (string.IsNullOrWhiteSpace(filterText)) return true;
-
-                return (entry.AppPath?.ToLower().Contains(filterText) ?? false) ||
-                       (entry.LocalIp?.ToLower().Contains(filterText) ?? false) ||
-                       (entry.RemoteIp?.ToLower().Contains(filterText) ?? false) ||
-                       (entry.LocalDomain?.ToLower().Contains(filterText) ?? false) ||
-                       (entry.RemoteDomain?.ToLower().Contains(filterText) ?? false);
-            }
-            return false;
-        }
-
-        private async System.Threading.Tasks.Task LoadDataAsync()
-        {
-            StatusTextBlock.Text = "Loading data...";
-            LoadingProgressBar.Visibility = Visibility.Visible;
-            LoadingProgressBar.IsIndeterminate = true;
-            _logs.Clear();
-            _portFilters.Clear();
-
             if (!File.Exists(_dbPath))
             {
-                MessageBox.Show($"Database file not found: {_dbPath}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
                 StatusTextBlock.Text = "Database not found.";
-                LoadingProgressBar.Visibility = Visibility.Collapsed;
+                ShowError($"Database file not found: {_dbPath}");
                 return;
             }
 
-            try
-            {
-                string connectionString = $"Data Source={_dbPath};Mode=ReadOnly";
-                using (var connection = new SqliteConnection(connectionString))
-                {
-                    await connection.OpenAsync();
+            // Progress<T> marshals its callback back to this (UI) thread.
+            var progress = new Progress<int>(ShowProgress);
+            var entries = await Task.Run(
+                () => NetLogDatabase.ReadRecent(_dbPath, progress, cancellationToken), cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
 
-                    // Step 1: Count rows for progress
-                    var countCommand = connection.CreateCommand();
-                    countCommand.CommandText = "SELECT COUNT(*) FROM Cnns WHERE TotalDataIn > 0 OR TotalDataOut > 0";
-                    long totalRows = (long)(await countCommand.ExecuteScalarAsync() ?? 0L);
-                    
-                    if (totalRows > 1000) totalRows = 1000; // Matching the LIMIT in the main query
-
-                    LoadingProgressBar.IsIndeterminate = false;
-                    LoadingProgressBar.Maximum = totalRows;
-                    LoadingProgressBar.Value = 0;
-
-                    // Step 2: Load rows
-                    string sql = @"
-SELECT 
-    strftime('%Y-%m-%d %H:%M:%S', printf('%d', (c.TimeStart/1000 - 11644473600)), 'unixepoch', 'localtime') AS [StartTime],
-    c.TimeDuration AS [Duration],
-    a.Path AS [AppPath],
-    c.Proto AS [Protocol],
-    CASE 
-        WHEN v4_local.Ip IS NOT NULL THEN 
-            ((v4_local.Ip & 255) || '.' || ((v4_local.Ip >> 8) & 255) || '.' || ((v4_local.Ip >> 16) & 255) || '.' || ((v4_local.Ip >> 24) & 255))
-        WHEN v6_local.Id IS NOT NULL THEN 
-            printf('%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x',
-                (v6_local.Ip1 & 255), ((v6_local.Ip1 >> 8) & 255), ((v6_local.Ip1 >> 16) & 255), ((v6_local.Ip1 >> 24) & 255),
-                (v6_local.Ip2 & 255), ((v6_local.Ip2 >> 8) & 255), ((v6_local.Ip2 >> 16) & 255), ((v6_local.Ip2 >> 24) & 255),
-                (v6_local.Ip3 & 255), ((v6_local.Ip3 >> 8) & 255), ((v6_local.Ip3 >> 16) & 255), ((v6_local.Ip3 >> 24) & 255),
-                (v6_local.Ip4 & 255), ((v6_local.Ip4 >> 8) & 255), ((v6_local.Ip4 >> 16) & 255), ((v6_local.Ip4 >> 24) & 255)
-            )
-        ELSE 'Unknown'
-    END AS [LocalIp],
-    c.LocalPort AS [LocalPort],
-    CASE 
-        WHEN v4_remote.Ip IS NOT NULL THEN 
-            ((v4_remote.Ip & 255) || '.' || ((v4_remote.Ip >> 8) & 255) || '.' || ((v4_remote.Ip >> 16) & 255) || '.' || ((v4_remote.Ip >> 24) & 255))
-        WHEN v6_remote.Id IS NOT NULL THEN 
-            printf('%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x',
-                (v6_remote.Ip1 & 255), ((v6_remote.Ip1 >> 8) & 255), ((v6_remote.Ip1 >> 16) & 255), ((v6_remote.Ip1 >> 24) & 255),
-                (v6_remote.Ip2 & 255), ((v6_remote.Ip2 >> 8) & 255), ((v6_remote.Ip2 >> 16) & 255), ((v6_remote.Ip2 >> 24) & 255),
-                (v6_remote.Ip3 & 255), ((v6_remote.Ip3 >> 8) & 255), ((v6_remote.Ip3 >> 16) & 255), ((v6_remote.Ip3 >> 24) & 255),
-                (v6_remote.Ip4 & 255), ((v6_remote.Ip4 >> 8) & 255), ((v6_remote.Ip4 >> 16) & 255), ((v6_remote.Ip4 >> 24) & 255)
-            )
-        ELSE 'Unknown'
-    END AS [RemoteIp],
-    c.RemotePort AS [RemotePort],
-    COALESCE(v4_local.DomName, v6_local.DomName, 'Unknown / No Domain') AS [LocalDomain],
-    COALESCE(v4_remote.DomName, v6_remote.DomName, 'Unknown / No Domain') AS [RemoteDomain],
-    c.TotalDataIn AS [DataIn],
-    c.TotalDataOut AS [DataOut]
-FROM Cnns c
-LEFT JOIN Apps a ON c.AppId = a.Id
-LEFT JOIN Users u ON c.UserId = u.Id
-LEFT JOIN IpsV4 v4_local ON c.LocalIpId = v4_local.Ip
-LEFT JOIN IpsV6 v6_local ON c.LocalIpId = v6_local.Id
-LEFT JOIN IpsV4 v4_remote ON c.RemoteIpId = v4_remote.Ip
-LEFT JOIN IpsV6 v6_remote ON c.RemoteIpId = v6_remote.Id
-WHERE c.TotalDataIn > 0 OR c.TotalDataOut > 0
-ORDER BY c.TimeStart DESC
-LIMIT 1000;
-";
-
-                    var command = connection.CreateCommand();
-                    command.CommandText = sql;
-
-                    var ports = new HashSet<int>();
-                    using (var reader = await command.ExecuteReaderAsync())
-                    {
-                        int loadedCount = 0;
-                        while (await reader.ReadAsync())
-                        {
-                            var entry = new NetLogEntry
-                            {
-                                StartTime = reader.GetString(0),
-                                Duration = reader.GetInt64(1),
-                                AppPath = reader.IsDBNull(2) ? "" : reader.GetString(2),
-                                Protocol = reader.IsDBNull(3) ? "" : reader.GetString(3),
-                                LocalIp = reader.GetString(4),
-                                LocalPort = reader.GetInt32(5),
-                                RemoteIp = reader.GetString(6),
-                                RemotePort = reader.GetInt32(7),
-                                LocalDomain = reader.GetString(8),
-                                RemoteDomain = reader.GetString(9),
-                                DataIn = reader.GetInt64(10),
-                                DataOut = reader.GetInt64(11)
-                            };
-                            _logs.Add(entry);
-                            ports.Add(entry.RemotePort);
-                            
-                            loadedCount++;
-                            if (loadedCount % 10 == 0) // Update progress every 10 rows
-                            {
-                                LoadingProgressBar.Value = loadedCount;
-                                StatusTextBlock.Text = $"Loading {loadedCount} of {totalRows}...";
-                                await System.Threading.Tasks.Task.Delay(1); // Yield to UI thread
-                            }
-                        }
-                    }
-
-                    foreach (var port in ports.OrderBy(p => p))
-                    {
-                        var filterItem = new PortFilterItem { Port = port };
-                        filterItem.PropertyChanged += (s, ev) => _logsView?.Refresh();
-                        _portFilters.Add(filterItem);
-                    }
-                }
-                UpdateStatusAndRange();
-                _summaryWindow?.UpdateData(_logs);
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show($"Error loading data: {ex.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
-                StatusTextBlock.Text = "Error loading data.";
-            }
-            finally
-            {
-                LoadingProgressBar.Visibility = Visibility.Collapsed;
-            }
+            ShowEntries(entries);
         }
-
-        private void UpdateStatusAndRange()
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            StatusTextBlock.Text = $"Loaded {_logs.Count} entries.";
-
-            if (_logs.Count > 0)
-            {
-                var dates = _logs.Select(l => 
-                {
-                    if (DateTime.TryParseExact(l.StartTime, "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt))
-                        return dt;
-                    return (DateTime?)null;
-                }).Where(d => d.HasValue).Select(d => d!.Value).ToList();
-
-                if (dates.Count > 0)
-                {
-                    var min = dates.Min();
-                    var max = dates.Max();
-                    var tz = TimeZoneInfo.Local.IsDaylightSavingTime(max) ? TimeZoneInfo.Local.DaylightName : TimeZoneInfo.Local.StandardName;
-                    // Attempting to get a 3-letter abbreviation (not always available, but better than full name)
-                    string tzAbbr = new string(tz.Where(char.IsUpper).ToArray());
-                    if (string.IsNullOrEmpty(tzAbbr)) tzAbbr = tz;
-
-                    string format = "ddd d-MMM-yyyy h:mm tt";
-                    TimeRangeTextBlock.Text = $"From:  {min.ToString(format, CultureInfo.InvariantCulture)} {tzAbbr}  To:  {max.ToString(format, CultureInfo.InvariantCulture)} {tzAbbr}";
-                }
-            }
-            else
-            {
-                TimeRangeTextBlock.Text = "No data loaded.";
-            }
+            // Window closed while loading; nothing left to update.
         }
-
-        private void FilterTextBox_TextChanged(object sender, TextChangedEventArgs e)
+        catch (Exception ex)
         {
-            _logsView?.Refresh();
+            StatusTextBlock.Text = "Error loading data.";
+            ShowError($"Error loading data: {ex.Message}");
         }
-
-        private async void RefreshButton_Click(object sender, RoutedEventArgs e)
+        finally
         {
-            await LoadDataAsync();
+            LoadingProgressBar.IsIndeterminate = false; // stops the animation clock
+            LoadingProgressBar.Visibility = Visibility.Collapsed;
+            RefreshButton.IsEnabled = true;
+            _isLoading = false;
         }
+    }
 
-        private void SummaryButton_Click(object sender, RoutedEventArgs e)
+    private void ShowProgress(int loadedCount)
+    {
+        LoadingProgressBar.IsIndeterminate = false;
+        LoadingProgressBar.Value = loadedCount;
+        StatusTextBlock.Text = $"Loading {loadedCount} of up to {NetLogDatabase.MaxRows}...";
+    }
+
+    private void ShowEntries(List<NetLogEntry> entries)
+    {
+        _logs.Clear();
+        _logs.AddRange(entries);
+
+        _portFilters.Clear();
+        foreach (var port in entries.Select(e => e.RemotePort).Distinct().Order())
         {
-            if (_summaryWindow == null)
-            {
-                _summaryWindow = new SummaryWindow(_logs);
-                _summaryWindow.Owner = this;
-                _summaryWindow.Closed += (s, ev) => _summaryWindow = null;
-                _summaryWindow.Show();
-            }
-            else
-            {
-                _summaryWindow.Activate();
-            }
+            var item = new PortFilterItem(port);
+            item.PropertyChanged += PortFilter_PropertyChanged;
+            _portFilters.Add(item);
         }
 
+        RefreshView();
+        UpdateStatusAndRange();
+        _summaryWindow?.UpdateData(_logs);
+    }
 
-        private void GroupByAppCheckBox_Changed(object sender, RoutedEventArgs e)
+    private void UpdateStatusAndRange()
+    {
+        StatusTextBlock.Text = $"Loaded {_logs.Count} entries.";
+
+        if (_logs.Count == 0)
         {
-            if (_logsView == null) return;
-
-            _logsView.GroupDescriptions.Clear();
-            if (GroupByAppCheckBox.IsChecked == true)
-            {
-                _logsView.GroupDescriptions.Add(new PropertyGroupDescription("AppPath"));
-            }
+            TimeRangeTextBlock.Text = "No data loaded.";
+            return;
         }
 
-        private void RemoteAllCheckBox_Changed(object sender, RoutedEventArgs e)
+        var min = _logs.Min(l => l.StartTime);
+        var max = _logs.Max(l => l.StartTime);
+        TimeRangeTextBlock.Text = $"From:  {Format(min)}  To:  {Format(max)}";
+
+        static string Format(DateTime time) =>
+            $"{time.ToString("ddd d-MMM-yyyy h:mm tt", CultureInfo.InvariantCulture)} {TimeZoneAbbreviation(time)}";
+    }
+
+    /// <summary>Capital letters of the zone name, e.g. "Eastern Daylight Time" gives "EDT".</summary>
+    private static string TimeZoneAbbreviation(DateTime time)
+    {
+        var zone = TimeZoneInfo.Local;
+        var name = zone.IsDaylightSavingTime(time) ? zone.DaylightName : zone.StandardName;
+        var abbreviation = string.Concat(name.Where(char.IsUpper));
+        return abbreviation.Length > 0 ? abbreviation : name;
+    }
+
+    /// <summary>Shows the NetLimiter button label in red when the log has stopped being written.</summary>
+    private void UpdateNetLimiterStatus()
+    {
+        var lastLog = NetLimiterApp.GetLastLogTimeUtc(_dbPath);
+        var isRunning = DateTime.UtcNow - lastLog <= NetLimiterApp.StaleAfter; // false when there is no log
+
+        if (isRunning)
         {
-            _logsView?.Refresh();
+            NetLimiterButton.ClearValue(ForegroundProperty);
+            NetLimiterButton.ClearValue(FontWeightProperty);
+        }
+        else
+        {
+            NetLimiterButton.Foreground = Brushes.Red;
+            NetLimiterButton.FontWeight = FontWeights.Bold;
         }
 
-        private void SettingsButton_Click(object sender, RoutedEventArgs e)
+        var state = isRunning ? "NetLimiter is logging." : "NetLimiter does not appear to be running.";
+        var lastWrite = lastLog is { } time ? $"{time.ToLocalTime():yyyy-MM-dd HH:mm:ss}" : "never";
+        NetLimiterButton.ToolTip = $"{state}\nLast log update: {lastWrite}\nClick to open NetLimiter.";
+    }
+
+    private void ShowError(string message) =>
+        MessageBox.Show(this, message, "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+
+    private void PortFilter_PropertyChanged(object? sender, PropertyChangedEventArgs e) => RefreshView();
+
+    private void FilterTextBox_TextChanged(object sender, TextChangedEventArgs e) => RefreshView();
+
+    private void RemoteAllCheckBox_Changed(object sender, RoutedEventArgs e) => RefreshView();
+
+    private void NetLimiterButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
         {
-            var currentShowAll = LocalIpColumn.Visibility == Visibility.Visible;
-            var settingsWin = new SettingsWindow(currentShowAll);
-            settingsWin.Owner = this;
-            settingsWin.AllColumnsChanged += (s, showAll) =>
-            {
-                var visibility = showAll ? Visibility.Visible : Visibility.Collapsed;
-                LocalIpColumn.Visibility = visibility;
-                LocalDomainColumn.Visibility = visibility;
-            };
-            settingsWin.ShowDialog();
+            NetLimiterApp.Open();
+        }
+        catch (Exception ex)
+        {
+            ShowError($"Unable to open NetLimiter: {ex.Message}");
+        }
+    }
+
+    private async void RefreshButton_Click(object sender, RoutedEventArgs e) => await LoadDataAsync();
+
+    private void SummaryButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_summaryWindow is not null)
+        {
+            _summaryWindow.Activate();
+            return;
         }
 
-        private void ZoomIn_Click(object sender, RoutedEventArgs e)
-        {
-            UpdateZoom(ZoomStep);
-        }
+        _summaryWindow = new SummaryWindow(_logs) { Owner = this };
+        _summaryWindow.Closed += (_, _) => _summaryWindow = null;
+        _summaryWindow.Show();
+    }
 
-        private void ZoomOut_Click(object sender, RoutedEventArgs e)
+    private void GroupByAppCheckBox_Changed(object sender, RoutedEventArgs e)
+    {
+        _logsView.GroupDescriptions.Clear();
+        if (GroupByAppCheckBox.IsChecked == true)
         {
-            UpdateZoom(-ZoomStep);
+            _logsView.GroupDescriptions.Add(new PropertyGroupDescription(nameof(NetLogEntry.AppPath)));
         }
+    }
 
-        private void UpdateZoom(double delta)
+    private void SettingsButton_Click(object sender, RoutedEventArgs e)
+    {
+        var settings = new SettingsWindow(LocalIpColumn.Visibility == Visibility.Visible) { Owner = this };
+        settings.AllColumnsChanged += (_, showAll) =>
         {
-            _currentZoom = Math.Max(0.5, Math.Min(3.0, _currentZoom + delta));
-            ZoomTextBlock.Text = $"{Math.Round(_currentZoom * 100)}%";
-            LogDataGrid.FontSize = 12 * _currentZoom;
-        }
+            var visibility = showAll ? Visibility.Visible : Visibility.Collapsed;
+            LocalIpColumn.Visibility = visibility;
+            LocalDomainColumn.Visibility = visibility;
+        };
+        settings.ShowDialog();
+    }
+
+    private void ZoomIn_Click(object sender, RoutedEventArgs e) => UpdateZoom(ZoomStep);
+
+    private void ZoomOut_Click(object sender, RoutedEventArgs e) => UpdateZoom(-ZoomStep);
+
+    private void UpdateZoom(double delta)
+    {
+        _currentZoom = Math.Clamp(_currentZoom + delta, MinZoom, MaxZoom);
+        ZoomTextBlock.Text = $"{Math.Round(_currentZoom * 100)}%";
+        LogDataGrid.FontSize = BaseFontSize * _currentZoom;
     }
 }

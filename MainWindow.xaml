@@ -33,7 +33,7 @@
                 </ComboBox>
                 <CheckBox x:Name="GroupByAppCheckBox" Content="Group by App" VerticalAlignment="Center" Margin="0,0,10,0" Checked="GroupByAppCheckBox_Changed" Unchecked="GroupByAppCheckBox_Changed"/>
                 <CheckBox x:Name="RemoteAllCheckBox" Content="Remote All" VerticalAlignment="Center" Margin="0,0,10,0" Checked="RemoteAllCheckBox_Changed" Unchecked="RemoteAllCheckBox_Changed" IsChecked="False"/>
-                <Button Content="Refresh" Click="RefreshButton_Click" Padding="10,2" Margin="0,0,10,0"/>
+                <Button x:Name="RefreshButton" Content="Refresh" Click="RefreshButton_Click" Padding="10,2" Margin="0,0,10,0"/>
                 <Button Content="Summary" Click="SummaryButton_Click" Padding="10,2"/>
             </StackPanel>
             <Button Grid.Column="1" Click="SettingsButton_Click" Padding="5" VerticalAlignment="Center" ToolTip="Settings">
@@ -42,6 +42,7 @@
         </Grid>
 
         <TextBlock x:Name="TimeRangeTextBlock" Grid.Row="1" Margin="10,0,10,5" FontWeight="SemiBold" Foreground="DimGray" Text="No data loaded." VerticalAlignment="Top"/>
+        <Button x:Name="NetLimiterButton" Grid.Row="1" Content="NetLimiter" Click="NetLimiterButton_Click" Padding="10,1" Margin="0,0,10,0" HorizontalAlignment="Right" VerticalAlignment="Top"/>
         
         <DataGrid x:Name="LogDataGrid" Grid.Row="1" Margin="10,25,10,10" AutoGenerateColumns="False" IsReadOnly="True" AlternatingRowBackground="#F0F0F0">
             <DataGrid.GroupStyle>
@@ -75,7 +76,7 @@
                 </GroupStyle>
             </DataGrid.GroupStyle>
             <DataGrid.Columns>
-                <DataGridTextColumn Header="Start Time" Binding="{Binding StartTime}"/>
+                <DataGridTextColumn Header="Start Time" Binding="{Binding StartTime, StringFormat='yyyy-MM-dd HH:mm:ss'}"/>
                 <DataGridTextColumn Header="Duration" Binding="{Binding Duration}"/>
                 <DataGridTextColumn Header="App Path" Binding="{Binding AppPath}" Width="200"/>
                 <DataGridTextColumn Header="Proto" Binding="{Binding Protocol}"/>

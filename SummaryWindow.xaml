@@ -12,7 +12,7 @@
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Domain" Binding="{Binding Key}" Width="*"/>
                         <DataGridTextColumn Header="Count" Binding="{Binding Count}" Width="80"/>
-                        <DataGridTextColumn Header="Total Duration (s)" Binding="{Binding TotalDuration}" Width="120"/>
+                        <DataGridTextColumn Header="Total Duration (msec)" Binding="{Binding TotalDuration}" Width="150"/>
                     </DataGrid.Columns>
                 </DataGrid>
             </TabItem>
@@ -21,7 +21,7 @@
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Port" Binding="{Binding Key}" Width="*"/>
                         <DataGridTextColumn Header="Count" Binding="{Binding Count}" Width="80"/>
-                        <DataGridTextColumn Header="Total Duration (s)" Binding="{Binding TotalDuration}" Width="120"/>
+                        <DataGridTextColumn Header="Total Duration (msec)" Binding="{Binding TotalDuration}" Width="150"/>
                     </DataGrid.Columns>
                 </DataGrid>
             </TabItem>
